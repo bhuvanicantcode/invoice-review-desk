@@ -82,6 +82,8 @@ class ExtractionResult(BaseModel):
     suggestions: dict[str, Any] = Field(default_factory=dict)
     conflicts: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+    ai_called: bool = False
+    ai_status: str | None = None
 
 
 class PipelineRun(BaseModel):

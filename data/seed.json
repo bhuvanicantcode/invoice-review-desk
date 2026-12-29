@@ -1,0 +1,16 @@
+{
+  "vendors": [
+    {"name": "Acme Office Supplies", "aliases": ["Acme"], "approved": true},
+    {"name": "Northwind Packaging", "aliases": ["Northwind"], "approved": true},
+    {"name": "Globex IT Services", "aliases": ["Globex"], "approved": true}
+  ],
+  "purchase_orders": [
+    {"number": "PO-1001", "vendor": "Acme Office Supplies", "currency": "USD", "value": "10000.00", "shipping_allowance": "200.00"},
+    {"number": "PO-1002", "vendor": "Northwind Packaging", "currency": "USD", "value": "20000.00", "shipping_allowance": "0.00"},
+    {"number": "PO-1003", "vendor": "Globex IT Services", "currency": "USD", "value": "15000.00", "shipping_allowance": "0.00"}
+  ],
+  "history": [
+    {"vendor": "Northwind Packaging", "invoice_number": "N-501", "invoice_date": "2026-11-10", "po_number": "PO-1002", "currency": "USD", "subtotal": "12000.00", "shipping": "0.00", "tax": "2160.00", "total": "14160.00", "decision": "Approve"},
+    {"vendor": "Globex IT Services", "invoice_number": "GX-2041", "invoice_date": "2026-11-18", "po_number": "PO-1003", "currency": "USD", "subtotal": "5000.00", "shipping": "0.00", "tax": "900.00", "total": "5900.00", "decision": "Approve"}
+  ]
+}
