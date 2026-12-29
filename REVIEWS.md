@@ -50,7 +50,7 @@ Agent A confirmed the rule, database, and enum fixes. The dashboard was also exe
 
 ## Verification
 
-`python -m pytest -q` — 34 passed.
+At this earlier checkpoint, `python -m pytest -q` — 34 passed. Final suite after the inline-header regression tests: 39 passed.
 
 `MISTRAL_API_KEY` was present and no key value was printed. The API endpoint returned HTTP 402 (payment required), so the extractor retried and safely continued with local readings. No paid request was made and no successful model response was verified.
 
@@ -66,3 +66,35 @@ Each sample below was run with a database reset to the two seeded approvals firs
 - `unapproved_vendor.pdf`: Initech / I-77 / 2026-12-05 / no PO / USD / 700.00 + 0.00 + 126.00 = 826.00; readable fields local, Mistral not called; Vendor reject, PO match review, Exact duplicate pass, Revised invoice pass, Possible duplicate pass, PO amount and Shipping unresolved, remaining checks pass; Reject.
 
 A separate no-key run used the poor scan with the key lookup disabled for that run only; the configured secret file was left untouched. It returned Review, `ai_called=False`, a clear “no API key is configured” status, total unreadable, and no processing error.
+
+## New sample layout first results (before the next parser fix)
+
+After changing the generator as requested, only the six samples were regenerated; holdouts stayed untouched. Each was run with fresh seed data and the Mistral key lookup disabled for the run, so no Mistral calls were made. This baseline was reported before Agent A's follow-up parser fix.
+
+- `happy_path.pdf`: Acme Office Supplies; invoice A-300; date unreadable; PO-1001; USD; 8,000.00 / 200.00 / 1,440.00 / 9,640.00. Vendor, invoice number, PO and amounts were local. Required fields review; other checks pass. **Review**, unexpected; the side-by-side header text line caused the date label/value to be missed.
+- `split_po.pdf`: Northwind Packaging; N-502; 2026-12-02; PO-1002; USD; 9,000.00 / 0.00 / 1,620.00 / 10,620.00 with 5,000.00 and 4,000.00 item lines. All fields local including `Tax (18%)`. PO amount review at 21,000.00 > 20,400.00; **Review**, expected.
+- `disguised_duplicate.pdf`: Globex IT Services; GX-2041-A; 2026-11-18; PO-1003; USD; 5,000.00 / 0.00 / 900.00 / 5,900.00. All fields local; possible duplicate review; **Review**, expected.
+- `poor_scan.pdf`: Acme Office Supplies; A-301; 2026-12-04; PO-1001; USD; subtotal 1,500.00 / shipping 0.00 / tax 270.00; total unreadable. Noisy, slightly rotated scan; all fields except total read locally. **Review**, expected.
+- `exact_duplicate.pdf`: Globex IT Services; GX-2041; 2026-11-18; PO-1003; USD; 5,000.00 / 0.00 / 900.00 / 5,900.00. All fields local; exact duplicate reject; **Reject**, expected.
+- `unapproved_vendor.pdf`: Initech; I-77; 2026-12-05; no PO; USD; 700.00 / 0.00 / 126.00 / 826.00. Vendor and all amounts local; Vendor reject; **Reject**, expected.
+
+This first-result baseline is preserved above. Agent A subsequently fixed the generic inline header parsing; the final six-sample verification is recorded below.
+
+## Final verification of requested layouts
+
+After Agent A's generic inline header fix, the six regenerated samples were rerun from fresh seed data with Mistral key lookup disabled for each run. All expected outcomes now match:
+
+- `happy_path.pdf`: vendor Acme Office Supplies from unlabeled letterhead; A-300; 2026-12-01; PO-1001; USD; 8,000.00 / 200.00 / 1,440.00 / 9,640.00. All fields local, all checks pass, Approve.
+- `split_po.pdf`: vendor Northwind Packaging from unlabeled letterhead; N-502; 2026-12-02; PO-1002; USD; 9,000.00 / 0.00 / 1,620.00 / 10,620.00; item lines 5,000.00 and 4,000.00. Tax (18%) read locally. PO amount review at 21,000.00 > 20,400.00; Review.
+- `disguised_duplicate.pdf`: vendor Globex IT Services from unlabeled letterhead; GX-2041-A; 2026-11-18; PO-1003; USD; 5,000.00 / 0.00 / 900.00 / 5,900.00. All fields local; possible duplicate review; Review.
+- `poor_scan.pdf`: Acme Office Supplies; A-301; 2026-12-04; PO-1001; USD; subtotal 1,500.00 / shipping 0.00 / tax 270.00; total unreadable. All other fields local despite slight rotation and noise; Review.
+- `exact_duplicate.pdf`: Globex IT Services; GX-2041; 2026-11-18; PO-1003; USD; 5,000.00 / 0.00 / 900.00 / 5,900.00. All fields local; exact duplicate reject; Reject.
+- `unapproved_vendor.pdf`: Initech from unlabeled letterhead; I-77; 2026-12-05; no PO; USD; 700.00 / 0.00 / 126.00 / 826.00. Readable fields local; vendor reject; Reject.
+
+Both separate holdouts were freshly reset and rerun with Mistral disabled: all fields local, all 11 checks pass, Approve.
+
+### Focused extractor review
+
+Reviewed Agent A's changed extractor and synthetic parser tests. The changes add generic inline/aligned label parsing, a percentage suffix for tax labels, P.O. Box exclusion, and a filtered first plausible unlabeled letterhead candidate. There is no logic keyed to sample vendors, invoice numbers, or filenames, and no business-rule changes. Agent A's parser suite passes 13 tests.
+
+Final full suite: `python -m pytest -q` — 39 passed. The earlier Mistral-enabled baseline request retried three times; each attempt returned HTTP 402. No successful response or paid request was observed.

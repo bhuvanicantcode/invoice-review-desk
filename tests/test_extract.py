@@ -61,6 +61,81 @@ Invoice Date: December 17, 2026
     assert sources["vendor"] == FieldSource.LOCAL
 
 
+def test_unlabeled_letterhead_vendor_is_read_without_approved_vendor_lookup():
+    text = """NORTHSTAR PARTS
+INVOICE
+Invoice Number: NS-401
+Invoice Date: December 12, 2026
+Purchase Order: PO-401
+Currency: USD
+Subtotal: $100.00
+Shipping: $0.00
+Tax: $18.00
+Invoice Total: $118.00
+"""
+    invoice, sources, _ = _local_invoice(text)
+    assert invoice.vendor == "NORTHSTAR PARTS"
+    assert sources["vendor"] == FieldSource.LOCAL
+
+
+def test_tax_label_with_rate_keeps_amount_only():
+    text = """Supplier: Fictional Systems
+Invoice Number: FS-82
+Invoice Date: December 14, 2026
+Subtotal: $8,000.00
+Tax (18%): $1,440.00
+Invoice Total: $9,440.00
+"""
+    invoice, sources, _ = _local_invoice(text)
+    assert invoice.tax == Decimal("1440.00")
+    assert sources["tax"] == FieldSource.LOCAL
+
+
+def test_po_box_is_not_treated_as_purchase_order():
+    text = """Fictional Components
+P.O. Box 218
+Invoice Number: FC-218
+Invoice Date: December 15, 2026
+Subtotal: $100.00
+Tax: $18.00
+Invoice Total: $118.00
+"""
+    invoice, _, notes = _local_invoice(text)
+    assert invoice.po_number is None
+    assert not any("purchase order label" in note.lower() for note in notes)
+
+
+def test_two_column_header_maps_values_without_using_header_as_value():
+    text = """Vendor                    Invoice Number             Invoice Date
+Fictional Components      FC-992                     December 16, 2026
+Purchase Order: PO-992
+Currency: USD
+Subtotal: $100.00
+Tax: $18.00
+Invoice Total: $118.00
+"""
+    invoice, sources, _ = _local_invoice(text)
+    assert invoice.vendor == "Fictional Components"
+    assert invoice.invoice_number == "FC-992"
+    assert invoice.invoice_date == date(2026, 12, 16)
+    assert sources["vendor"] == FieldSource.LOCAL
+    assert sources["invoice_number"] == FieldSource.LOCAL
+    assert sources["invoice_date"] == FieldSource.LOCAL
+
+
+def test_inline_side_by_side_labels_extract_date_after_invoice_number():
+    text = """Invoice Number: QX-731                Invoice Date: December 18, 2026
+Vendor: Quartz Works
+Subtotal: $300.00
+Tax (6%): $18.00
+Invoice Total: $318.00
+"""
+    invoice, sources, _ = _local_invoice(text)
+    assert invoice.invoice_number == "QX-731"
+    assert invoice.invoice_date == date(2026, 12, 18)
+    assert sources["invoice_date"] == FieldSource.LOCAL
+
+
 def test_no_shipping_line_defaults_to_zero_but_illegible_line_does_not():
     no_shipping, sources, _ = _local_invoice("Subtotal: 10.00\nTax: 1.00\nTotal: 11.00")
     illegible, _, _ = _local_invoice("Subtotal: 10.00\nShipping:\nTax: 1.00\nTotal: 11.00")

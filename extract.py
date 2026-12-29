@@ -24,12 +24,13 @@ _LABELS: dict[str, tuple[str, ...]] = {
     "vendor": (r"vendor", r"supplier", r"seller", r"billed\s+from", r"bill\s+from", r"issued\s+by", r"from"),
     "invoice_number": (r"invoice\s*(?:number|no\.?|#|id)", r"inv\.?\s*(?:no\.?|#)", r"document\s*(?:number|no\.?|#)"),
     "invoice_date": (r"invoice\s+date", r"date\s+of\s+issue", r"issued\s+date", r"date"),
-    "po_number": (r"purchase\s+order\s*(?:number|no\.?|#)?", r"p\.?\s*o\.?\s*(?:number|no\.?|#)?", r"order\s+reference"),
+    "po_number": (r"purchase\s+order\s*(?:number|no\.?|#)?", r"p\.?\s*o\.?(?!\.?\s*box\b)\s*(?:number|no\.?|#)?", r"order\s+reference"),
     "subtotal": (r"sub\s*total", r"subtotal", r"goods\s+total", r"net\s+amount"),
     "shipping": (r"shipping(?:\s+and\s+handling)?", r"freight", r"delivery\s+charge", r"postage"),
-    "tax": (r"sales\s+tax", r"vat", r"gst", r"tax"),
+    "tax": (r"sales\s+tax", r"vat", r"gst", r"tax(?:\s*\(\s*\d+(?:\.\d+)?\s*%\s*\))?"),
     "total": (r"invoice\s+total", r"grand\s+total", r"amount\s+due", r"balance\s+due", r"total\s+due", r"total"),
 }
+_ALL_LABELS = "(?:" + "|".join(pattern for patterns in _LABELS.values() for pattern in patterns) + ")"
 
 
 def _notify(progress: ProgressCallback | None, stage: str, detail: str) -> None:
@@ -45,6 +46,108 @@ def _usable(s: str | None) -> bool:
     return bool(s and re.search(r"[A-Za-z0-9]", s))
 
 
+def _cell_field(cell: str) -> str | None:
+    for field, patterns in _LABELS.items():
+        label = "(?:" + "|".join(patterns) + ")"
+        if re.fullmatch(rf"\s*{label}\s*:?[\s]*", cell, re.I):
+            return field
+    return None
+
+
+def _table_candidates(text: str, field: str) -> list[str]:
+    """Read a value beneath a row of aligned field-name columns."""
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        header = re.split(r"\s{2,}", line.strip())
+        fields = [_cell_field(cell) for cell in header]
+        if len(header) < 2 or fields.count(field) != 1 or sum(x is not None for x in fields) < 2:
+            continue
+        next_index = i + 1
+        while next_index < len(lines) and not lines[next_index].strip():
+            next_index += 1
+        if next_index >= len(lines):
+            continue
+        row = re.split(r"\s{2,}", lines[next_index].strip())
+        column = fields.index(field)
+        if column < len(row):
+            value = row[column].strip()
+            if value and _cell_field(value) is None:
+                return [value]
+    return []
+
+
+def _inline_candidates(text: str, target_field: str) -> list[str]:
+    """Read multiple labeled fields printed side by side on the same line."""
+    found: list[str] = []
+    for line in text.splitlines():
+        matches: list[tuple[int, int, str]] = []
+        for field, patterns in _LABELS.items():
+            for pattern in patterns:
+                for match in re.finditer(rf"(?<![A-Za-z0-9])(?:{pattern})(?![A-Za-z0-9])", line, re.I):
+                    separator = re.match(r"^\s*[:#]\s*", line[match.end():])
+                    if separator:
+                        matches.append((match.start(), match.end() + separator.end(), field))
+        selected: list[tuple[int, int, str]] = []
+        for start, end, field in sorted(matches, key=lambda item: (item[0], -(item[1] - item[0]))):
+            if selected and start < selected[-1][1]:
+                continue
+            selected.append((start, end, field))
+        for i, (start, end, field) in enumerate(selected):
+            if field != target_field:
+                continue
+            stop = selected[i + 1][0] if i + 1 < len(selected) else len(line)
+            value = line[end:stop].strip(" \t:#-–")
+            if value:
+                found.append(_clean_text(value))
+    return found
+
+
+def _letterhead_vendor(text: str) -> str | None:
+    """Use the first plausible unlabelled letterhead line before invoice fields."""
+    title_re = re.compile(r"^(?:invoice|tax invoice|commercial invoice|credit note|statement|receipt|purchase order|packing slip)\b", re.I)
+    stop_fields = {"invoice_number", "invoice_date", "po_number", "subtotal", "shipping", "tax", "total"}
+    fields_by_line = []
+    for line in text.splitlines()[:16]:
+        candidate = _clean_text(line)
+        if not candidate:
+            continue
+        if any(
+            (
+                any(_parse_date(value) is not None for value in _field_candidates(candidate, field))
+                if field == "invoice_date"
+                else any(_money(value) is not None for value in _field_candidates(candidate, field))
+                if field in {"subtotal", "shipping", "tax", "total"}
+                else any(_usable(value) for value in _field_candidates(candidate, field))
+            )
+            for field in stop_fields
+        ):
+            break
+        if title_re.match(candidate) or re.fullmatch(_ALL_LABELS + r"\s*:?\s*", candidate, re.I):
+            continue
+        if "@" in candidate or re.search(r"\b(?:www\.|https?://)", candidate, re.I):
+            continue
+        if re.fullmatch(r"[\d\s.,/#()\-]+", candidate) or re.search(r"\b(?:p\.?\s*o\.?\s*box|street|st\.?|road|rd\.?|avenue|ave\.?|suite|zip|postal)\b", candidate, re.I):
+            continue
+        if not re.search(r"[A-Za-z]", candidate) or len(candidate) > 90:
+            continue
+        fields_by_line.append(candidate)
+    return fields_by_line[0] if fields_by_line else None
+
+
+def _is_label_text(value: str, flags: int) -> bool:
+    for field, patterns in _LABELS.items():
+        for pattern in patterns:
+            match = re.match(rf"^\s*{pattern}", value, flags)
+            if not match:
+                continue
+            remainder = value[match.end():]
+            if field == "po_number" and re.match(r"^\s*[-–]\s*[A-Za-z0-9]", remainder):
+                continue
+            if re.match(r"^\s*(?:[:#]|$|\s)", remainder):
+                return True
+    return False
+
+
 def _field_candidates(text: str, field: str) -> list[str]:
     lines = [_clean_text(x) for x in text.splitlines()]
     labels = _LABELS[field]
@@ -58,7 +161,10 @@ def _field_candidates(text: str, field: str) -> list[str]:
             continue
         value = m.group(1).strip(" :#-–\t")
         value = re.split(r"\s+(?=(?:invoice\s*(?:date|number|no\.?|#)|date|purchase\s+order|p\.?\s*o\.?\s*(?:number|no\.?|#)?|subtotal|sub\s*total|shipping|freight|tax|total|currency)\b)", value, maxsplit=1, flags=re.I)[0].strip()
-        if not value and i + 1 < len(lines):
+        label_text = bool(value and _is_label_text(value, flags))
+        if label_text:
+            value = ""
+        if not value and not label_text and i + 1 < len(lines):
             next_index = i + 1
             while next_index < len(lines) and not lines[next_index]:
                 next_index += 1
@@ -75,6 +181,8 @@ def _field_candidates(text: str, field: str) -> list[str]:
             if m:
                 found.append(m.group(1))
     # Remove exact duplicates while retaining visual-order candidates.
+    found.extend(_inline_candidates(text, field))
+    found.extend(_table_candidates(text, field))
     return list(dict.fromkeys(found))
 
 
@@ -124,6 +232,10 @@ def _local_invoice(text: str) -> tuple[Invoice, dict[str, FieldSource], list[str
     candidates_by_field: dict[str, list[str]] = {}
     for field in _LABELS:
         candidates_by_field[field] = _field_candidates(text, field)
+    if not candidates_by_field["vendor"]:
+        letterhead = _letterhead_vendor(text)
+        if letterhead:
+            candidates_by_field["vendor"] = [letterhead]
 
     for field in ("vendor", "invoice_number", "invoice_date", "po_number"):
         candidates = candidates_by_field[field]

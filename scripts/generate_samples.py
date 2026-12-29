@@ -12,12 +12,12 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
 
 CASES: dict[str, dict[str, Any]] = {
-    "happy_path": dict(vendor="Acme Office Supplies", number="A-300", date="December 1, 2026", po="PO-1001", subtotal="8,000.00", shipping="200.00", tax="1,440.00", total="9,640.00", layout="columns"),
-    "split_po": dict(vendor="Northwind Packaging", number="N-502", date="December 2, 2026", po="PO-1002", subtotal="9,000.00", shipping="0.00", tax="1,620.00", total="10,620.00", layout="item_table", items=[("Carton sleeves", "5,000.00"), ("Protective liners", "4,000.00")]),
-    "disguised_duplicate": dict(vendor="Globex IT Services", number="GX-2041-A", date="November 18, 2026", po="PO-1003", subtotal="5,000.00", shipping="0.00", tax="900.00", total="5,900.00", layout="minimal"),
+    "happy_path": dict(vendor="Acme Office Supplies", number="A-300", date="December 1, 2026", po="PO-1001", subtotal="8,000.00", shipping="200.00", tax="1,440.00", total="9,640.00", layout="two_column_header", vendor_letterhead=True),
+    "split_po": dict(vendor="Northwind Packaging", number="N-502", date="December 2, 2026", po="PO-1002", subtotal="9,000.00", shipping="0.00", tax="1,620.00", total="10,620.00", layout="item_table", vendor_letterhead=True, items=[("Carton sleeves", "5,000.00"), ("Protective liners", "4,000.00")]),
+    "disguised_duplicate": dict(vendor="Globex IT Services", number="GX-2041-A", date="November 18, 2026", po="PO-1003", subtotal="5,000.00", shipping="0.00", tax="900.00", total="5,900.00", layout="minimal", vendor_letterhead=True),
     "poor_scan": dict(vendor="Acme Office Supplies", number="A-301", date="December 4, 2026", po="PO-1001", subtotal="1,500.00", shipping="0.00", tax="270.00", total=None, layout="scan"),
     "exact_duplicate": dict(vendor="Globex IT Services", number="GX-2041", date="November 18, 2026", po="PO-1003", subtotal="5,000.00", shipping="0.00", tax="900.00", total="5,900.00", layout="minimal"),
-    "unapproved_vendor": dict(vendor="Initech", number="I-77", date="December 5, 2026", po=None, subtotal="700.00", shipping="0.00", tax="126.00", total="826.00", layout="columns"),
+    "unapproved_vendor": dict(vendor="Initech", number="I-77", date="December 5, 2026", po=None, subtotal="700.00", shipping="0.00", tax="126.00", total="826.00", layout="columns", vendor_letterhead=True),
 }
 
 HOLDOUTS: dict[str, dict[str, Any]] = {
@@ -42,9 +42,14 @@ def make_digital(path: Path, d: dict[str, Any]) -> None:
     c.rect(0, h - 92, w, 92, fill=1, stroke=0)
     c.setFillColorRGB(1, 1, 1)
     c.setFont("Helvetica-Bold", 23)
-    c.drawString(48, h - 53, "INVOICE")
-    c.setFont("Helvetica", 11)
-    c.drawString(49, h - 73, d["vendor"])
+    if d.get("vendor_letterhead"):
+        c.drawString(48, h - 55, d["vendor"])
+        c.setFont("Helvetica-Bold", 13)
+        c.drawRightString(535, h - 53, "INVOICE")
+    else:
+        c.drawString(48, h - 53, "INVOICE")
+        c.setFont("Helvetica", 11)
+        c.drawString(49, h - 73, d["vendor"])
     c.setFillColorRGB(.08, .12, .17)
     y = h - 126
     layout = d["layout"]
@@ -56,16 +61,31 @@ def make_digital(path: Path, d: dict[str, Any]) -> None:
             c.drawString(48, y, "Purchase Order: " + d["po"]); y -= 28
         else:
             y -= 28
-        c.setFont("Helvetica", 10); c.drawString(48, y, "Vendor: " + d["vendor"])
-        y -= 48
+        if not d.get("vendor_letterhead"):
+            c.setFont("Helvetica", 10); c.drawString(48, y, "Vendor: " + d["vendor"])
+            y -= 20
+        else:
+            y -= 20
+    elif layout == "two_column_header":
+        c.setFont("Helvetica", 10)
+        c.drawString(48, y, "Invoice Number: " + d["number"])
+        c.drawString(320, y, "Invoice Date: " + d["date"])
+        y -= 24
+        c.drawString(48, y, "Purchase Order: " + d["po"])
+        y -= 42
     elif layout == "minimal":
-        c.setFont("Helvetica-Bold", 10); c.drawString(48, y, "Supplier")
-        c.setFont("Helvetica", 10); c.drawString(116, y, d["vendor"])
+        if not d.get("vendor_letterhead"):
+            c.setFont("Helvetica-Bold", 10); c.drawString(48, y, "Supplier:")
+            c.setFont("Helvetica", 10); c.drawString(116, y, d["vendor"])
+        else:
+            c.setFont("Helvetica", 10); c.drawString(48, y, "Invoice copy for the following order")
         y -= 20; c.drawString(48, y, "Invoice Number: " + d["number"]); y -= 20
         c.drawString(48, y, "Invoice Date: " + d["date"]); y -= 20
         c.drawString(48, y, "PO Number: " + (d["po"] or "Not provided")); y -= 30
     elif layout == "item_table":
-        c.setFont("Helvetica", 10); c.drawString(48, y, "Supplier: " + d["vendor"]); y -= 19
+        c.setFont("Helvetica", 10)
+        if not d.get("vendor_letterhead"):
+            c.drawString(48, y, "Supplier: " + d["vendor"]); y -= 19
         c.drawString(48, y, "Invoice Number: " + d["number"]); y -= 19
         c.drawString(48, y, "Invoice Date: " + d["date"]); y -= 19
         c.drawString(48, y, "PO Number: " + d["po"]); y -= 33
@@ -95,7 +115,8 @@ def make_digital(path: Path, d: dict[str, Any]) -> None:
         for label, key in (("Goods Total", "subtotal"), ("Delivery Charge", "shipping"), ("VAT", "tax"), ("Amount Due", "total")):
             y = _currency(c, y, label, d[key])
     else:
-        for label, key in (("Subtotal", "subtotal"), ("Shipping", "shipping"), ("Tax", "tax"), ("Invoice Total", "total")):
+        tax_label = "Tax (18%)" if layout == "item_table" else "Tax"
+        for label, key in (("Subtotal", "subtotal"), ("Shipping", "shipping"), (tax_label, "tax"), ("Invoice Total", "total")):
             y = _currency(c, y, label, d[key])
     c.setFont("Helvetica-Oblique", 8)
     c.setFillColorRGB(.35, .39, .43)
@@ -127,7 +148,9 @@ def make_scan(path: Path, d: dict[str, Any]) -> None:
         else:
             draw.text((120, y), label + value, font=small, fill="#18222b")
         y += 125
-    image = image.filter(ImageFilter.GaussianBlur(0.6))
+    image = image.rotate(1.0, resample=Image.Resampling.BICUBIC, expand=False, fillcolor="#f5f2eb")
+    noise = Image.effect_noise(image.size, 18).convert("RGB")
+    image = Image.blend(image, noise, 0.025).filter(ImageFilter.GaussianBlur(0.45))
     image.save(path.with_suffix(".png"), dpi=(150,150))
     c = canvas.Canvas(str(path), pagesize=letter)
     c.drawImage(ImageReader(image), 36, 35, width=540, height=702)
