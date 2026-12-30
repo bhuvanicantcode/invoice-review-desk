@@ -136,6 +136,105 @@ Invoice Total: $318.00
     assert sources["invoice_date"] == FieldSource.LOCAL
 
 
+def test_unlabeled_vendor_stays_unreadable_for_ambiguous_or_greeting_letterhead():
+    ambiguous = """NORTHWIND INDUSTRIAL
+GLOBAL SUPPLY GROUP
+INVOICE
+Invoice Number: NW-815
+Invoice Date: December 19, 2026
+"""
+    greeting = """Dear Accounts Payable,
+Northwind Industrial
+Invoice Number: NW-816
+Invoice Date: December 20, 2026
+"""
+    sentence = """Please remit payment within 30 days
+Invoice Number: NW-817
+Invoice Date: December 21, 2026
+"""
+    short_sentence = """We ship parts worldwide
+Invoice Number: NW-818
+Invoice Date: December 22, 2026
+"""
+    ambiguous_invoice, _, _ = _local_invoice(ambiguous)
+    greeting_invoice, _, _ = _local_invoice(greeting)
+    sentence_invoice, _, _ = _local_invoice(sentence)
+    short_sentence_invoice, _, _ = _local_invoice(short_sentence)
+    assert ambiguous_invoice.vendor is None
+    assert greeting_invoice.vendor is None
+    assert sentence_invoice.vendor is None
+    assert short_sentence_invoice.vendor is None
+
+
+def test_invoice_date_is_not_confused_with_due_date():
+    text = """Invoice Number: CH-911        Date: December 2, 2026        Due Date: December 15, 2026
+From: Cedar Hill Components
+Subtotal: $100.00
+Tax: $6.00
+Invoice Total: $106.00
+"""
+    invoice, sources, _ = _local_invoice(text)
+    assert invoice.invoice_date == date(2026, 12, 2)
+    assert sources["invoice_date"] == FieldSource.LOCAL
+
+
+def test_vendor_in_from_column_is_read_without_label_text_leak():
+    text = """From: Cedar Hill Components        Invoice Number: CH-912
+Invoice Date: December 22, 2026
+Subtotal: $100.00
+Tax: $6.00
+Invoice Total: $106.00
+"""
+    invoice, sources, _ = _local_invoice(text)
+    assert invoice.vendor == "Cedar Hill Components"
+    assert invoice.invoice_number == "CH-912"
+    assert sources["vendor"] == FieldSource.LOCAL
+
+
+def test_vendor_under_from_header_ignores_bill_to_column():
+    text = """From:                         Bill To:
+Cedar Hill Components         Kestrel Market
+Invoice Number: CH-915
+Date: December 25, 2026
+Subtotal: $100.00
+Tax: $6.00
+Invoice Total: $106.00
+"""
+    invoice, sources, _ = _local_invoice(text)
+    assert invoice.vendor == "Cedar Hill Components"
+    assert sources["vendor"] == FieldSource.LOCAL
+
+
+def test_igst_amount_is_the_tax_total():
+    text = """Supplier: Cedar Hill Components
+Invoice Number: CH-913
+Invoice Date: December 23, 2026
+Currency: INR
+Subtotal: ₹10,000.00
+IGST @ 18%: ₹1,800.00
+Invoice Total: ₹11,800.00
+"""
+    invoice, sources, _ = _local_invoice(text)
+    assert invoice.tax == Decimal("1800.00")
+    assert invoice.currency == "INR"
+    assert sources["tax"] == FieldSource.LOCAL
+
+
+def test_cgst_and_sgst_are_summed_into_tax():
+    text = """Supplier: Cedar Hill Components
+Invoice Number: CH-914
+Invoice Date: December 24, 2026
+Currency: INR
+Subtotal: ₹10,000.00
+CGST @ 9%: ₹900.00
+SGST @ 9%: ₹900.00
+Invoice Total: ₹11,800.00
+"""
+    invoice, sources, _ = _local_invoice(text)
+    assert invoice.tax == Decimal("1800.00")
+    assert sources["tax"] == FieldSource.LOCAL
+
+
 def test_no_shipping_line_defaults_to_zero_but_illegible_line_does_not():
     no_shipping, sources, _ = _local_invoice("Subtotal: 10.00\nTax: 1.00\nTotal: 11.00")
     illegible, _, _ = _local_invoice("Subtotal: 10.00\nShipping:\nTax: 1.00\nTotal: 11.00")

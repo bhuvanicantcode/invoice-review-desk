@@ -98,3 +98,35 @@ Both separate holdouts were freshly reset and rerun with Mistral disabled: all f
 Reviewed Agent A's changed extractor and synthetic parser tests. The changes add generic inline/aligned label parsing, a percentage suffix for tax labels, P.O. Box exclusion, and a filtered first plausible unlabeled letterhead candidate. There is no logic keyed to sample vendors, invoice numbers, or filenames, and no business-rule changes. Agent A's parser suite passes 13 tests.
 
 Final full suite: `python -m pytest -q` — 39 passed. The earlier Mistral-enabled baseline request retried three times; each attempt returned HTTP 402. No successful response or paid request was observed.
+
+## Approved legal-ending vendor rule update
+
+Per root's approval, vendor matching and duplicate/revision/possible-duplicate comparisons now ignore terminal `Ltd`, `Limited`, `Inc`, `LLC`, and `Pvt Ltd`, including punctuation variants. Invoice and PO number normalization is unchanged. Added rule tests cover approved vendor names with each ending, exact duplicates, revised invoices, and possible duplicates across changed endings. `AGENTS.md` sections 4 and 6 document the update. Latest `python -m pytest -q` — 43 passed.
+
+## Final parser follow-up from root probes
+
+Root's pre-fix probes found these parser failures before Agent A's latest changes: multiple plausible letterhead lines incorrectly selected the first; greeting/sentence text was accepted as a vendor; the Invoice Date candidate was incorrectly taken from Due Date (2026-12-15); a side-by-side From / Bill To header selected `Bill To`; and IGST/CGST/SGST tax components were unreadable. Agent A added generic ambiguity/greeting guards, Date/Due boundaries, From/Bill To column boundaries, and Indian tax extraction. The changes do not use fixture-specific text.
+
+### Final verification after those fixes
+
+With fresh seed data and key lookup disabled for each run, all six regenerated samples and both untouched holdouts returned their expected outcomes with no errors:
+
+- Happy path: local date 2026-12-01; all 11 checks pass; Approve.
+- Split PO: local `Tax (18%)` amount 1,620.00; PO amount review at 21,000.00 > 20,400.00; Review.
+- Disguised duplicate: possible duplicate review; Review.
+- Poor scan: every field except total local; Review.
+- Exact duplicate: exact duplicate reject; Reject.
+- Unapproved vendor: vendor reject; Reject.
+- Both holdouts: all fields local, all 11 checks pass; Approve.
+
+The approved vendor legal-ending behavior remains covered by rule tests for all five endings and each duplicate comparison type. Final full suite: `python -m pytest -q` — 49 passed. Agent A's extractor suite: 19 passed.
+
+## Final generic letterhead heuristic review
+
+Agent A's last extractor update restricts unlabeled vendor candidates to a single all-caps or proper-case company-name shape and rejects greeting/sentence openings, including the synthetic `We ship parts worldwide` case. It also keeps the already-reviewed generic Date/Due and From/Bill To column boundaries. Cross-review found no sample-specific vendor/invoice/file checks and no change to business decision logic. The terminal legal-ending vendor comparison rule remains in `rules.py` and is covered by tests; the extractor only reads the printed vendor text.
+
+Latest verification: `python -m pytest -q` — 49 passed. The six regenerated samples and both holdouts retain their expected outcomes with fresh resets and Mistral disabled.
+
+## Final IGST rate syntax review
+
+Agent A expanded the tax-label rate suffix to accept both `(18%)` and `@ 18%`; the IGST and CGST/SGST regression fixtures now use the requested `@` syntax. The regex remains label extraction only: it reads the amount following the rate and the existing local tax component logic remains unchanged. No sample-specific parsing or decision-rule changes were found. Verification: extractor tests 19 passed; full suite 49 passed.

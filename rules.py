@@ -17,17 +17,33 @@ def normalize_identifier(value: str | None) -> str | None:
     return key or None
 
 
+def normalize_vendor_name(value: str | None) -> str | None:
+    """Normalize a vendor while ignoring terminal legal-entity endings."""
+    if value is None:
+        return None
+    tokens = re.findall(r"[^\W_]+", value.casefold(), flags=re.UNICODE)
+    while tokens:
+        if len(tokens) >= 2 and tokens[-2:] == ["pvt", "ltd"]:
+            del tokens[-2:]
+        elif tokens[-1] in {"ltd", "limited", "inc", "llc"}:
+            tokens.pop()
+        else:
+            break
+    key = "".join(tokens)
+    return key or None
+
+
 def _check(name: str, status: CheckStatus, reason: str) -> RuleCheck:
     return RuleCheck(name=name, status=status, reason=reason)
 
 
 def _vendor_matches(invoice_vendor: str | None, vendor: Vendor) -> bool:
-    target = normalize_identifier(invoice_vendor)
-    return bool(target and target in {k for k in (normalize_identifier(vendor.name), *(normalize_identifier(a) for a in vendor.aliases)) if k})
+    target = normalize_vendor_name(invoice_vendor)
+    return bool(target and target in {k for k in (normalize_vendor_name(vendor.name), *(normalize_vendor_name(a) for a in vendor.aliases)) if k})
 
 
 def _find_vendor(invoice_vendor: str | None, vendors: Iterable[Vendor]) -> Vendor | None:
-    if not normalize_identifier(invoice_vendor):
+    if not normalize_vendor_name(invoice_vendor):
         return None
     return next((v for v in vendors if _vendor_matches(invoice_vendor, v)), None)
 
@@ -35,7 +51,7 @@ def _find_vendor(invoice_vendor: str | None, vendors: Iterable[Vendor]) -> Vendo
 def _vendor_key(value: str | None, vendors: list[Vendor]) -> str | None:
     """Canonicalize aliases when known and otherwise compare readable raw names."""
     matched = _find_vendor(value, vendors)
-    return normalize_identifier(matched.name if matched else value)
+    return normalize_vendor_name(matched.name if matched else value)
 
 
 def _find_po(po_number: str | None, purchase_orders: Iterable[PurchaseOrder]) -> PurchaseOrder | None:

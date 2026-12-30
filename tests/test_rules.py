@@ -2,7 +2,7 @@ from datetime import date
 from decimal import Decimal as D
 
 from models import Decision, HistoryRecord, Invoice, PurchaseOrder, Vendor
-from rules import evaluate_invoice, normalize_identifier
+from rules import evaluate_invoice, normalize_identifier, normalize_vendor_name
 
 VENDORS = [Vendor(name="Acme Office Supplies", aliases=["Acme"]), Vendor(name="Northwind Packaging", aliases=["Northwind"]), Vendor(name="Globex IT Services", aliases=["Globex"])]
 POS = [PurchaseOrder(number="PO-1001", vendor="Acme Office Supplies", currency="USD", value=D("10000"), shipping_allowance=D("200")), PurchaseOrder(number="PO-1002", vendor="Northwind Packaging", currency="USD", value=D("20000"), shipping_allowance=D("0")), PurchaseOrder(number="PO-1003", vendor="Globex IT Services", currency="USD", value=D("15000"), shipping_allowance=D("0"))]
@@ -22,6 +22,46 @@ def test_identifier_normalization_and_empty_values():
     assert normalize_identifier(" P.O. - 10_01 ") == "po1001"
     assert normalize_identifier("  !!! ") is None
     assert normalize_identifier(None) is None
+
+
+def test_legal_endings_are_ignored_for_approved_vendor_matching():
+    expected = {
+        "Acme Office Supplies Ltd.",
+        "Acme Office Supplies Limited",
+        "Acme Office Supplies Inc.",
+        "Acme Office Supplies LLC",
+        "Acme Office Supplies Pvt. Ltd.",
+    }
+    for vendor_name in expected:
+        invoice = Invoice(vendor=vendor_name, invoice_number="A-800", invoice_date=date(2026, 12, 12), po_number="PO-1001", currency="USD", subtotal=D("100"), shipping=D("0"), tax=D("18"), total=D("118"))
+        checks, _, _ = evaluate_invoice(invoice, VENDORS, POS, [])
+        assert by_name(checks, "Vendor").status == "pass", vendor_name
+    assert normalize_vendor_name("Acme Office Supplies Pvt Ltd") == normalize_vendor_name("Acme Office Supplies")
+    assert normalize_vendor_name("Ltd Acme Office Supplies") != normalize_vendor_name("Acme Office Supplies")
+
+
+def test_legal_endings_are_ignored_for_exact_duplicate():
+    prior = HistoryRecord(vendor="Acme Office Supplies Ltd.", invoice_number="A-801", total=D("118"), decision=Decision.REVIEW)
+    invoice = Invoice(vendor="Acme Office Supplies Inc.", invoice_number="A-801", invoice_date=date(2026, 12, 12), po_number="PO-1001", currency="USD", subtotal=D("100"), shipping=D("0"), tax=D("18"), total=D("118"))
+    checks, decision, _ = evaluate_invoice(invoice, VENDORS, POS, [prior])
+    assert by_name(checks, "Exact duplicate").status == "reject"
+    assert decision == Decision.REJECT
+
+
+def test_legal_endings_are_ignored_for_revised_invoice():
+    prior = HistoryRecord(vendor="Northwind Packaging Pvt. Ltd.", invoice_number="N-801", total=D("118"), decision=Decision.APPROVE)
+    invoice = Invoice(vendor="Northwind Packaging LLC", invoice_number="N-801", invoice_date=date(2026, 12, 12), po_number="PO-1002", currency="USD", subtotal=D("100"), shipping=D("0"), tax=D("19"), total=D("119"))
+    checks, decision, _ = evaluate_invoice(invoice, VENDORS, POS, [prior])
+    assert by_name(checks, "Revised invoice").status == "review"
+    assert decision == Decision.REVIEW
+
+
+def test_legal_endings_are_ignored_for_possible_duplicate():
+    prior = HistoryRecord(vendor="Globex IT Services Limited", invoice_number="GX-800", invoice_date=date(2026, 11, 18), po_number="PO-1003", currency="USD", subtotal=D("5000"), shipping=D("0"), tax=D("900"), total=D("5900"), decision=Decision.REVIEW)
+    invoice = Invoice(vendor="Globex IT Services Pvt. Ltd.", invoice_number="GX-801", invoice_date=date(2026, 11, 18), po_number="PO-1003", currency="USD", subtotal=D("5000"), shipping=D("0"), tax=D("900"), total=D("5900"))
+    checks, decision, _ = evaluate_invoice(invoice, VENDORS, POS, [prior])
+    assert by_name(checks, "Possible duplicate").status == "review"
+    assert decision == Decision.REVIEW
 
 
 def test_northwind_exact_po_limit_passes():

@@ -19,7 +19,9 @@ class ExtractionError(RuntimeError):
     """A file could not be safely read. The pipeline must save no history row."""
 
 
-_MONEY_RE = re.compile(r"(?<![\w/])\(?-?\s*\$?\s*(?:USD\s*)?\d[\d,]*(?:\.\d{1,2})?\s*\)?", re.I)
+_MONEY_RE = re.compile(r"(?<![\w/])\(?-?\s*[$₹]?\s*(?:USD\s*)?\d[\d,]*(?:\.\d{1,2})?\s*\)?", re.I)
+_TAX_RATE = r"(?:(?:\s*\(\s*\d+(?:\.\d+)?\s*%\s*\))|(?:\s*@\s*\d+(?:\.\d+)?\s*%))?"
+_OTHER_HEADER_LABELS = (r"bill\s+to", r"sold\s+to", r"ship\s+to", r"remit\s+to")
 _LABELS: dict[str, tuple[str, ...]] = {
     "vendor": (r"vendor", r"supplier", r"seller", r"billed\s+from", r"bill\s+from", r"issued\s+by", r"from"),
     "invoice_number": (r"invoice\s*(?:number|no\.?|#|id)", r"inv\.?\s*(?:no\.?|#)", r"document\s*(?:number|no\.?|#)"),
@@ -27,10 +29,13 @@ _LABELS: dict[str, tuple[str, ...]] = {
     "po_number": (r"purchase\s+order\s*(?:number|no\.?|#)?", r"p\.?\s*o\.?(?!\.?\s*box\b)\s*(?:number|no\.?|#)?", r"order\s+reference"),
     "subtotal": (r"sub\s*total", r"subtotal", r"goods\s+total", r"net\s+amount"),
     "shipping": (r"shipping(?:\s+and\s+handling)?", r"freight", r"delivery\s+charge", r"postage"),
-    "tax": (r"sales\s+tax", r"vat", r"gst", r"tax(?:\s*\(\s*\d+(?:\.\d+)?\s*%\s*\))?"),
+    "tax": (r"sales\s+tax", r"vat", r"gst", rf"tax{_TAX_RATE}"),
+    "igst": (rf"igst{_TAX_RATE}",),
+    "cgst": (rf"cgst{_TAX_RATE}",),
+    "sgst": (rf"sgst{_TAX_RATE}",),
     "total": (r"invoice\s+total", r"grand\s+total", r"amount\s+due", r"balance\s+due", r"total\s+due", r"total"),
 }
-_ALL_LABELS = "(?:" + "|".join(pattern for patterns in _LABELS.values() for pattern in patterns) + ")"
+_ALL_LABELS = "(?:" + "|".join([*(pattern for patterns in _LABELS.values() for pattern in patterns), *_OTHER_HEADER_LABELS]) + ")"
 
 
 def _notify(progress: ProgressCallback | None, stage: str, detail: str) -> None:
@@ -54,13 +59,18 @@ def _cell_field(cell: str) -> str | None:
     return None
 
 
+def _is_other_header(cell: str) -> bool:
+    return any(re.fullmatch(rf"\s*{pattern}\s*:?[\s]*", cell, re.I) for pattern in _OTHER_HEADER_LABELS)
+
+
 def _table_candidates(text: str, field: str) -> list[str]:
     """Read a value beneath a row of aligned field-name columns."""
     lines = text.splitlines()
     for i, line in enumerate(lines):
         header = re.split(r"\s{2,}", line.strip())
         fields = [_cell_field(cell) for cell in header]
-        if len(header) < 2 or fields.count(field) != 1 or sum(x is not None for x in fields) < 2:
+        recognized_headers = sum(x is not None for x in fields) + sum(_is_other_header(cell) for cell in header)
+        if len(header) < 2 or fields.count(field) != 1 or recognized_headers < 2:
             continue
         next_index = i + 1
         while next_index < len(lines) and not lines[next_index].strip():
@@ -81,12 +91,21 @@ def _inline_candidates(text: str, target_field: str) -> list[str]:
     found: list[str] = []
     for line in text.splitlines():
         matches: list[tuple[int, int, str]] = []
+        for due in re.finditer(r"(?<![A-Za-z0-9])(?:payment\s+)?due\s+date\s*[:#]\s*", line, re.I):
+            matches.append((due.start(), due.end(), "_boundary"))
         for field, patterns in _LABELS.items():
             for pattern in patterns:
                 for match in re.finditer(rf"(?<![A-Za-z0-9])(?:{pattern})(?![A-Za-z0-9])", line, re.I):
+                    if field == "invoice_date" and re.search(r"(?:payment\s+)?due\s+$", line[:match.start()], re.I):
+                        continue
                     separator = re.match(r"^\s*[:#]\s*", line[match.end():])
                     if separator:
                         matches.append((match.start(), match.end() + separator.end(), field))
+        for pattern in _OTHER_HEADER_LABELS:
+            for match in re.finditer(rf"(?<![A-Za-z0-9])(?:{pattern})(?![A-Za-z0-9])", line, re.I):
+                separator = re.match(r"^\s*[:#]\s*", line[match.end():])
+                if separator:
+                    matches.append((match.start(), match.end() + separator.end(), "_boundary"))
         selected: list[tuple[int, int, str]] = []
         for start, end, field in sorted(matches, key=lambda item: (item[0], -(item[1] - item[0]))):
             if selected and start < selected[-1][1]:
@@ -103,10 +122,10 @@ def _inline_candidates(text: str, target_field: str) -> list[str]:
 
 
 def _letterhead_vendor(text: str) -> str | None:
-    """Use the first plausible unlabelled letterhead line before invoice fields."""
+    """Use only one plausible unlabelled letterhead line before invoice fields."""
     title_re = re.compile(r"^(?:invoice|tax invoice|commercial invoice|credit note|statement|receipt|purchase order|packing slip)\b", re.I)
     stop_fields = {"invoice_number", "invoice_date", "po_number", "subtotal", "shipping", "tax", "total"}
-    fields_by_line = []
+    fields_by_line: list[str] = []
     for line in text.splitlines()[:16]:
         candidate = _clean_text(line)
         if not candidate:
@@ -124,17 +143,43 @@ def _letterhead_vendor(text: str) -> str | None:
             break
         if title_re.match(candidate) or re.fullmatch(_ALL_LABELS + r"\s*:?\s*", candidate, re.I):
             continue
+        if re.match(r"^(?:dear\b|hello\b|hi\b|welcome\b|we\b|please\b|thank\b|to\s+whom\s+it\s+may\s+concern\b)", candidate, re.I):
+            return None
         if "@" in candidate or re.search(r"\b(?:www\.|https?://)", candidate, re.I):
             continue
         if re.fullmatch(r"[\d\s.,/#()\-]+", candidate) or re.search(r"\b(?:p\.?\s*o\.?\s*box|street|st\.?|road|rd\.?|avenue|ave\.?|suite|zip|postal)\b", candidate, re.I):
             continue
         if not re.search(r"[A-Za-z]", candidate) or len(candidate) > 90:
             continue
+        if not _company_name_like(candidate):
+            return None
         fields_by_line.append(candidate)
-    return fields_by_line[0] if fields_by_line else None
+    unique = list(dict.fromkeys(fields_by_line))
+    return unique[0] if len(unique) == 1 else None
+
+
+def _company_name_like(value: str) -> bool:
+    """Require a compact all-caps or proper-case letterhead, not prose."""
+    words = re.findall(r"[A-Za-z0-9]+", value)
+    if not words:
+        return False
+    letters = "".join(c for c in value if c.isalpha())
+    if letters and letters.isupper():
+        return True
+    connectors = {"and", "of", "the", "for", "&", "de", "del", "la", "van", "von"}
+    for word in words:
+        if word.casefold() in connectors or word.isupper():
+            continue
+        if not word[0].isupper() or word[1:] != word[1:].lower():
+            return False
+    return True
 
 
 def _is_label_text(value: str, flags: int) -> bool:
+    for pattern in _OTHER_HEADER_LABELS:
+        match = re.match(rf"^\s*{pattern}", value, flags)
+        if match and re.match(r"^\s*(?:[:#]|$|\s)", value[match.end():]):
+            return True
     for field, patterns in _LABELS.items():
         for pattern in patterns:
             match = re.match(rf"^\s*{pattern}", value, flags)
@@ -160,7 +205,7 @@ def _field_candidates(text: str, field: str) -> list[str]:
         if not m:
             continue
         value = m.group(1).strip(" :#-–\t")
-        value = re.split(r"\s+(?=(?:invoice\s*(?:date|number|no\.?|#)|date|purchase\s+order|p\.?\s*o\.?\s*(?:number|no\.?|#)?|subtotal|sub\s*total|shipping|freight|tax|total|currency)\b)", value, maxsplit=1, flags=re.I)[0].strip()
+        value = re.split(r"\s+(?=(?:invoice\s*(?:date|number|no\.?|#)|due\s+date|date|purchase\s+order|p\.?\s*o\.?\s*(?:number|no\.?|#)?|subtotal|sub\s*total|shipping|freight|tax|igst|cgst|sgst|total|currency)\b)", value, maxsplit=1, flags=re.I)[0].strip()
         label_text = bool(value and _is_label_text(value, flags))
         if label_text:
             value = ""
@@ -195,7 +240,7 @@ def _money(value: str) -> Decimal | None:
     matches = _MONEY_RE.findall(value)
     if len(matches) != 1:
         return None
-    raw = matches[0].replace("USD", "").replace("$", "").replace(",", "").replace(" ", "")
+    raw = matches[0].replace("USD", "").replace("$", "").replace("₹", "").replace(",", "").replace(" ", "")
     neg = raw.startswith("(") and raw.endswith(")")
     raw = raw.strip("()")
     try:
@@ -261,13 +306,17 @@ def _local_invoice(text: str) -> tuple[Invoice, dict[str, FieldSource], list[str
             if len(parsed) > 1:
                 notes.append(f"More than one plausible {field.replace('_', ' ')} was found.")
 
-    currencies = set(re.findall(r"\b(USD|EUR|GBP|CAD|AUD)\b", text, re.I))
+    currencies = set(re.findall(r"\b(USD|EUR|GBP|CAD|AUD|INR)\b", text, re.I))
     has_dollar = "$" in text
+    has_rupee = "₹" in text
     if len(currencies) == 1:
         values["currency"] = next(iter(currencies)).upper()
         sources["currency"] = FieldSource.LOCAL
     elif not currencies and has_dollar:
         values["currency"] = "USD"
+        sources["currency"] = FieldSource.LOCAL
+    elif not currencies and has_rupee:
+        values["currency"] = "INR"
         sources["currency"] = FieldSource.LOCAL
     else:
         values["currency"] = None
@@ -279,6 +328,21 @@ def _local_invoice(text: str) -> tuple[Invoice, dict[str, FieldSource], list[str
         raw_candidates = candidates_by_field[field]
         parsed = [_money(x) for x in raw_candidates]
         parsed = [x for x in parsed if x is not None]
+        if field == "tax":
+            igst = [_money(x) for x in candidates_by_field.get("igst", [])]
+            cgst = [_money(x) for x in candidates_by_field.get("cgst", [])]
+            sgst = [_money(x) for x in candidates_by_field.get("sgst", [])]
+            igst = [x for x in igst if x is not None]
+            cgst = [x for x in cgst if x is not None]
+            sgst = [x for x in sgst if x is not None]
+            if igst or cgst or sgst:
+                if len(igst) == 1 and not cgst and not sgst and not parsed:
+                    parsed = igst
+                elif cgst and sgst and not igst and not parsed:
+                    parsed = [sum(cgst, Decimal("0")) + sum(sgst, Decimal("0"))]
+                else:
+                    parsed = []
+                    notes.append("Tax components were incomplete or conflicting, so the tax amount is unreadable.")
         # Lines like “Total” can be found by other total labels. Collapse equal values only.
         parsed = list(dict.fromkeys(parsed))
         if len(parsed) == 1:
