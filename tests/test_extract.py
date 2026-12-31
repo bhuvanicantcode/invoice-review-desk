@@ -1,7 +1,7 @@
 from datetime import date
 from decimal import Decimal
 
-from extract import _local_invoice, _parse_date, _value_in_text, _apply_ai
+from extract import _local_invoice, _parse_date
 from models import ExtractionResult, FieldSource, Invoice
 
 
@@ -243,35 +243,63 @@ def test_no_shipping_line_defaults_to_zero_but_illegible_line_does_not():
     assert illegible.shipping is None
 
 
-def test_unverified_ai_value_is_suggestion_and_never_sets_field():
-    invoice = Invoice(vendor=None)
-    sources = {"vendor": FieldSource.UNREADABLE}
-    suggestions = {}
-    conflicts = []
-    updated = _apply_ai(invoice, sources, suggestions, conflicts, {"vendor": "Made Up Vendor"}, "Invoice total 25.00")
-    assert updated.vendor is None
-    assert suggestions["vendor"] == "Made Up Vendor"
-    assert not conflicts
-
-
-def test_ai_disagreement_does_not_overwrite_clear_local_value():
-    invoice = Invoice(vendor="Example Supplier")
-    sources = {"vendor": FieldSource.LOCAL}
-    conflicts = []
-    updated = _apply_ai(invoice, sources, {}, conflicts, {"vendor": "Example Vendor"}, "Vendor: Example Vendor\nVendor: Example Supplier")
-    assert updated.vendor == "Example Supplier"
-    assert conflicts == ["vendor"]
-
-
-def test_date_and_amount_local_text_validation():
+def test_ambiguous_date_stays_unreadable():
     assert _parse_date("03/12/2026") is None
-    assert _value_in_text("subtotal", "100.00", "Subtotal $100.00")
-    assert not _value_in_text("subtotal", "101.00", "Subtotal $100.00")
 
 
-def test_extraction_records_whether_ai_was_called():
-    not_called = ExtractionResult(invoice=Invoice())
-    called = ExtractionResult(invoice=Invoice(), ai_called=True, ai_status="request completed")
-    assert not not_called.ai_called
-    assert called.ai_called
-    assert called.ai_status == "request completed"
+def test_extraction_result_is_local_only():
+    result = ExtractionResult(invoice=Invoice())
+    assert not hasattr(result, "ai_called")
+    assert not hasattr(result, "suggestions")
+    assert not hasattr(result, "conflicts")
+
+
+def test_negative_amounts_keep_minus_sign():
+    text = """Vendor: Acme Office Supplies
+Invoice Number: CN-1
+Invoice Date: 2026-12-14
+PO Number: PO-1001
+Currency: USD
+Subtotal: -$500.00
+Shipping: $0.00
+Tax: $-90.00
+Total: -$590.00
+"""
+    invoice, _, _ = _local_invoice(text)
+    assert invoice.subtotal == Decimal("-500.00")
+    assert invoice.tax == Decimal("-90.00")
+    assert invoice.total == Decimal("-590.00")
+
+
+def test_comma_decimals_unreadable_while_us_thousands_work():
+    from extract import _money
+    assert _money("222,22") is None
+    assert _money("1.234,56") is None
+    assert _money("12,34") is None
+    assert _money("1,234") == Decimal("1234")
+    assert _money("1,234.56") == Decimal("1234.56")
+    assert _money("-$1,234.56") == Decimal("-1234.56")
+    assert _money("$-1,234.56") == Decimal("-1234.56")
+
+
+def test_ocr_low_confidence_word_blanks_entire_vendor_line(monkeypatch):
+    import io
+    import pytesseract
+    from PIL import Image
+    from extract import _ocr_page
+
+    buff = io.BytesIO()
+    Image.new("RGB", (40, 20), "white").save(buff, format="PNG")
+    fake_data = {
+        "text": ["Vendor:", "Aome", "Office", "Supplies", "Total:", "$100.00"],
+        "conf": ["84", "27", "9", "93", "90", "91"],
+        "block_num": [1, 1, 1, 1, 2, 2],
+        "par_num": [1, 1, 1, 1, 1, 1],
+        "line_num": [1, 1, 1, 1, 1, 1],
+    }
+    monkeypatch.setattr(pytesseract, "image_to_data", lambda *args, **kwargs: fake_data)
+    text, _ = _ocr_page(buff.getvalue())
+    invoice, sources, _ = _local_invoice(text)
+    assert invoice.vendor is None
+    assert sources["vendor"] == FieldSource.UNREADABLE
+    assert invoice.total == Decimal("100.00")

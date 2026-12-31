@@ -64,11 +64,9 @@ def evaluate_invoice(
     vendors: list[Vendor],
     purchase_orders: list[PurchaseOrder],
     history: list[HistoryRecord],
-    reading_conflicts: list[str] | None = None,
 ) -> tuple[list[RuleCheck], Decision, list[str]]:
     """Evaluate all supported checks using only Python business rules."""
     checks: list[RuleCheck] = []
-    conflicts = reading_conflicts or []
 
     required_ok = all((normalize_identifier(invoice.vendor), normalize_identifier(invoice.invoice_number), invoice.invoice_date, invoice.total is not None))
     if required_ok:
@@ -233,11 +231,6 @@ def evaluate_invoice(
         checks.append(_check("Negative values", CheckStatus.UNRESOLVED, "Total, subtotal, shipping, or tax is unreadable; not all value signs can be checked."))
     else:
         checks.append(_check("Negative values", CheckStatus.PASS, f"Total {invoice.total} is above zero; subtotal {invoice.subtotal}, shipping {invoice.shipping}, and tax {invoice.tax} are nonnegative."))
-
-    if conflicts:
-        checks.append(_check("Reading conflicts", CheckStatus.REVIEW, "Local and AI readings disagree for: " + ", ".join(conflicts) + "."))
-    else:
-        checks.append(_check("Reading conflicts", CheckStatus.PASS, "No disagreement between local readings and AI suggestions."))
 
     statuses = {c.status for c in checks}
     if CheckStatus.REJECT in statuses:

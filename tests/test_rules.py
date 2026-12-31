@@ -138,13 +138,6 @@ def test_shipping_over_allowance_reviews_and_negative_values_review():
     assert decision == Decision.REVIEW
 
 
-def test_reading_conflicts_review():
-    i = Invoice(vendor="Acme", invoice_number="A-301", invoice_date=date(2026,12,4), po_number="PO-1001", currency="USD", subtotal=D("100"), shipping=D("0"), tax=D("0"), total=D("100"))
-    checks, decision, _ = evaluate_invoice(i, VENDORS, POS, [], ["total"])
-    assert by_name(checks, "Reading conflicts").status == "review"
-    assert decision == Decision.REVIEW
-
-
 def test_missing_currency_leaves_po_consumption_unresolved():
     i = nw("100")
     i.currency = None

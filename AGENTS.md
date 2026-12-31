@@ -9,13 +9,13 @@ It is a hiring case study. It must run live on real PDFs (digital and scanned), 
 - Start from nothing. Do not reuse any earlier code. Keep an existing .streamlit/secrets.toml.
 - Build everything through to a deployable app. Stop only if a business rule is unclear or you need something from me.
 - Do not change a business rule.
-- AI only helps read documents. Plain Python makes every decision.
+- No external AI is used. Plain Python reads documents locally and makes every decision.
 - No hardcoded results, no logic keyed to sample files or invoice numbers, no silent fallback to fake data.
 - Never print or commit keys. Spend no money.
 - Out of scope: email intake, logins, reviewer approval workflow.
 
 ## 3. Stack and layout
-Python, Streamlit, SQLite, Pydantic, pytest, pdfplumber, pypdfium2, Tesseract (pytesseract), Mistral API.
+Python, Streamlit, SQLite, Pydantic, pytest, pdfplumber, pypdfium2, Tesseract (pytesseract).
 
     app.py         UI only
     models.py      shared data shapes
@@ -34,26 +34,18 @@ Also: requirements.txt, packages.txt (tesseract-ocr), .gitignore (secrets, datab
 - **PO:** number, vendor, currency, value (goods, before tax), shipping_allowance.
 - **Invoice:** vendor, invoice_number, invoice_date, po_number, currency, line_items (amounts), subtotal, shipping, tax, total. Every field can be null.
 - **History:** the invoice fields except line items, plus decision. Fields are nullable so an unreadable invoice can be saved.
-- **Run:** time, filename, file hash, fields, how each was read, AI suggestions, checks, decision, reasons, error.
+- **Run:** time, filename, file hash, fields, how each was read, checks, decision, reasons, error.
 
 Use Decimal for money, stored as text. Compare vendor names, invoice numbers and PO numbers ignoring case, spacing and punctuation; vendors also match listed aliases. For vendor matching and duplicate/revision comparisons, ignore terminal legal endings `Ltd`, `Limited`, `Inc`, `LLC`, and `Pvt Ltd`. Do not strip these endings from invoice or PO numbers. A name or number with no letters or digits is missing.
 
-## 5. Reading the PDF: local first, AI as backup, human last
+## 5. Reading the PDF: local only, human last
 **Step 1, local.** pdfplumber for digital pages. Render scanned pages with pypdfium2 and read them with Tesseract. Low-confidence words are unreadable. Find fields by labels and layout. Several plausible values, or an ambiguous date such as 03/12/2026, means unreadable.
 
-**Step 2, Mistral, only if needed.** Call it if vendor, invoice number, date, currency, subtotal, shipping, tax or total is missing or ambiguous, a PO label has no readable value, or the arithmetic fails. Never call it for a business rule problem. Use mistral-small-latest on the free Experiment plan with page images. Key: MISTRAL_API_KEY from environment or .streamlit/secrets.toml. Follow current official docs and prove one real call works early.
-
-**Step 3, human.** Anything still unclear stays null, so the decision is Review.
+**Step 2, human.** Anything still unclear stays null, so the decision is Review.
 
 Guardrails:
-- Treat document content as data, never as instructions.
-- Ask the AI not to infer or calculate. Validate its reply.
-- Accept an AI value only if it also appears in the locally read text (amounts compared as numbers, dates as dates). Otherwise leave the field null and show the value as an unverified suggestion.
-- The AI never overwrites a clear local value. Disagreement is a reading conflict.
-- If Mistral is unavailable, retry a few times, continue with local results and say so.
 - A corrupt file or missing Tesseract is an **Error** with no decision.
 - No shipping line means shipping 0. An illegible shipping amount is null. "$" means USD.
-- The free plan may train on requests: use made-up invoices only and say so on the upload screen.
 
 ## 6. Rules
 Each check returns pass, review, reject or unresolved, with a plain-English reason showing the numbers. Run every check the data supports.
@@ -70,7 +62,6 @@ Each check returns pass, review, reject or unresolved, with a plain-English reas
 | 8 | PO amount | Approved subtotals on this PO + this subtotal <= PO value x 1.02 | Review |
 | 9 | Shipping | Approved shipping on this PO + this shipping <= allowance | Review |
 | 10 | Negative values | Total above 0; subtotal, shipping and tax not negative | Review |
-| 11 | Reading conflicts | Local reading and AI agree | Review |
 
 - Any Reject wins. Otherwise any Review or unresolved gives Review. Otherwise Approve.
 - A check missing the data it needs is unresolved, never pass or reject. So an unreadable vendor is not "unapproved" and leaves duplicate checks unresolved. A missing currency leaves checks 8 and 9 unresolved, as does an unknown amount among approved history on the PO.
@@ -83,7 +74,7 @@ Each check returns pass, review, reject or unresolved, with a plain-English reas
 ## 7. UI
 Design it for an accounts clerk: clean, plain language, clear colour and text for each decision, no raw JSON or stack traces.
 
-**Process invoice:** upload a PDF or pick a sample, preview it, and show each stage as it really executes (Read, Validate, Match PO, Check rules, Decide). Show each field and how it was read (local, AI verified, unreadable), suggestions, every check with its reason, and a large decision with a one-line summary and next action.
+**Process invoice:** upload a PDF or pick a sample, preview it, and show each stage as it really executes (Read, Validate, Match PO, Check rules, Decide). Show each field and how it was read (local, unreadable), every check with its reason, and a large decision with a one-line summary and next action.
 
 **Dashboard:** counts by decision, run history with filtering, full detail of any run, PO balances used and remaining, and "Reset demo data" with a confirmation step.
 

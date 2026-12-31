@@ -23,7 +23,6 @@ class CheckStatus(str, Enum):
 
 class FieldSource(str, Enum):
     LOCAL = "local"
-    AI_VERIFIED = "AI verified"
     UNREADABLE = "unreadable"
     DEFAULT = "default"
 
@@ -79,11 +78,7 @@ class RuleCheck(BaseModel):
 class ExtractionResult(BaseModel):
     invoice: Invoice
     field_sources: dict[str, FieldSource] = Field(default_factory=dict)
-    suggestions: dict[str, Any] = Field(default_factory=dict)
-    conflicts: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
-    ai_called: bool = False
-    ai_status: str | None = None
 
 
 class PipelineRun(BaseModel):
@@ -93,14 +88,10 @@ class PipelineRun(BaseModel):
     file_hash: str
     invoice: Invoice
     field_sources: dict[str, FieldSource] = Field(default_factory=dict)
-    suggestions: dict[str, Any] = Field(default_factory=dict)
-    conflicts: list[str] = Field(default_factory=list)
     checks: list[RuleCheck] = Field(default_factory=list)
     decision: Decision | None = None
     reasons: list[str] = Field(default_factory=list)
     error: str | None = None
-    ai_called: bool = False
-    ai_status: str | None = None
 
 
 ProgressCallback = Callable[[str, str], None]

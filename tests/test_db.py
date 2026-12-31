@@ -70,3 +70,33 @@ def test_balance_is_unknown_for_unknown_approved_amount(tmp_path):
     b = {row["number"]: row for row in po_balances(path)}
     assert b["PO-1002"]["used"] == "Unknown"
     assert b["PO-1002"]["remaining"] == "Unknown"
+
+
+def test_old_mistral_run_still_opens(tmp_path):
+    path = tmp_path / "old_run.sqlite3"
+    initialize(path)
+    with connect(path) as conn:
+        conn.execute(
+            "INSERT INTO runs(timestamp,filename,file_hash,fields_json,field_sources_json,suggestions_json,conflicts_json,checks_json,decision,reasons_json,error,ai_called,ai_status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "2026-12-30T10:00:00+00:00",
+                "old.pdf",
+                "deadbeef",
+                json.dumps({"vendor": "Acme", "total": "100.00"}),
+                json.dumps({"vendor": "AI verified", "total": "FieldSource.AI_VERIFIED"}),
+                json.dumps({"invoice_number": "A-99"}),
+                json.dumps(["vendor"]),
+                json.dumps([{"name": "Reading conflicts", "status": "review", "reason": "Legacy check"}]),
+                "Review",
+                json.dumps(["Legacy reason"]),
+                None,
+                1,
+                "Legacy status",
+            ),
+        )
+    restored = get_runs(path)[0]
+    assert restored.filename == "old.pdf"
+    assert restored.field_sources["vendor"] == FieldSource.LOCAL
+    assert restored.field_sources["total"] == FieldSource.LOCAL
+    assert restored.decision == Decision.REVIEW
+    assert restored.checks[0].name == "Reading conflicts"

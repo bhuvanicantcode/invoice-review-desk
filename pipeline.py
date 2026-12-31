@@ -44,13 +44,13 @@ def process_pdf(
         pos = get_purchase_orders(db_path)
         history = get_history(db_path)
         callback("Check rules", "Running all supported business checks.")
-        checks, decision, reasons = evaluate_invoice(invoice, vendors, pos, history, extracted.conflicts)
+        checks, decision, reasons = evaluate_invoice(invoice, vendors, pos, history)
         if not normalize_identifier(invoice.po_number):
             suggestions = suggest_purchase_orders(invoice, pos, history, vendors)
             if suggestions:
                 reasons.append("Possible purchase orders with enough remaining balance: " + ", ".join(f"{s['number']} ({s['currency']} {s['remaining']} available)" for s in suggestions) + ".")
         callback("Decide", f"Decision: {decision.value}.")
-        run = PipelineRun(filename=display_name, file_hash=digest, invoice=invoice, field_sources=extracted.field_sources, suggestions=extracted.suggestions, conflicts=extracted.conflicts, checks=checks, decision=decision, reasons=reasons, ai_called=bool(getattr(extracted, "ai_called", False)), ai_status=getattr(extracted, "ai_status", None))
+        run = PipelineRun(filename=display_name, file_hash=digest, invoice=invoice, field_sources=extracted.field_sources, checks=checks, decision=decision, reasons=reasons)
         return save_run(run, db_path)
     except Exception as exc:
         # Errors have no business decision and never create history.
